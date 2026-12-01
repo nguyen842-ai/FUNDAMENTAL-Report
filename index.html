@@ -6,6 +6,8 @@
     <title>Fundamental Report</title>
     
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Thư viện JSZip để giải nén trực tiếp trên trình duyệt -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     
     <style>
@@ -61,13 +63,13 @@
            3. BỘ LỌC (FILTERS)
            ========================================================= */
         .filters { display: flex; gap: 15px; align-items: flex-end; flex-wrap: wrap; }
-        .filter-group { display: flex; flex-direction: column; min-width: 180px; flex-grow: 1;}
+        .filter-group { display: flex; flex-direction: column; min-width: 150px; flex-grow: 1;}
         .filter-group label { font-weight: 600; margin-bottom: 6px; color: var(--text-sub); text-transform: uppercase; font-size: 11px;}
         .filter-group select { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); outline: none; font-size: 1em; background: var(--badge-bg); color: var(--text-main); transition: 0.2s; font-weight: 600;}
         .filter-group select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1); background: var(--white);}
         
         /* CUSTOM MULTI-SELECT KAE/DSR */
-        .custom-multi-select { position: relative; width: 100%; min-width: 180px; }
+        .custom-multi-select { position: relative; width: 100%; min-width: 160px; }
         .select-box { 
             padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); 
             background: var(--badge-bg); color: var(--text-main); cursor: pointer; 
@@ -209,6 +211,13 @@
         </div>
         
         <div class="filters">
+            <!-- BỘ LỌC NĂM MỚI -->
+            <div class="filter-group" style="max-width: 140px;">
+                <label data-i18n="lbl_year">Year</label>
+                <select id="flt-year" onchange="onYearChange(this.value)">
+                    <option value="">--</option>
+                </select>
+            </div>
             <div class="filter-group">
                 <label>Area</label>
                 <select id="flt-area" onchange="userTriggerUpdate('area')"><option value="ALL">-- Tất cả --</option></select>
@@ -259,13 +268,14 @@
     // ======================================================================
     // 0. BIẾN TOÀN CỤC & TÍNH NGÀY THÁNG
     // ======================================================================
-    const CACHE_DB_VERSION = 'RTM_Cache_DB_V5';
+    const CACHE_DB_VERSION = 'RTM_Cache_DB_V6';
     let dbMaster = [], dbSales = [];
+    let currentYear = "";
+    let yearFileMap = {}; // Lưu mapping { "2026": "data2026.zip", ... }
     
     let statusMap = {}; 
     let statusTracker = {}; 
     
-    // Đổi mặc định sang nationwide thay vì cdm
     let currentMainTab = 'tab_overview', currentSubTab = 'nationwide'; 
     let TIME_COLS = [], CATS = []; 
     const METRICS = ["Coverage (outlets)", "Active Outlets", "Active Rate (%)", "AVG SKU/ invoice", "AVG Value/ invoice (VND)", "Performance (VND)"];
@@ -289,8 +299,9 @@
     const dict = {
         vi: {
             title: "FUNDAMENTAL REPORT", desc: "Cập nhật lần cuối: ",
+            lbl_year: "Năm",
             tab_overview: "OVERVIEW", tab_brand: "BY BRAND",
-            st_init: "Đang khởi tạo...", st_load: "Đang tải dữ liệu...", st_proc: "Đang xử lý...", st_done: "✅ Dữ liệu sẵn sàng", st_err: "❌ Lỗi kết nối",
+            st_init: "Đang khởi tạo...", st_scan: "Đang quét file dữ liệu...", st_load: "Đang tải file nén...", st_unzip: "Đang giải nén dữ liệu...", st_proc: "Đang xử lý...", st_done: "✅ Dữ liệu sẵn sàng", st_err: "❌ Lỗi kết nối", st_nofile: "⚠️ Không tìm thấy file dữ liệu",
             no_data: "Không có dữ liệu phù hợp với bộ lọc hiện tại",
             inactive_staff: "Nhân sự thôi việc / Không hoạt động",
             special_perf: "Special Performance",
@@ -300,8 +311,9 @@
         },
         en: {
             title: "FUNDAMENTAL REPORT", desc: "Last updated: ",
+            lbl_year: "Year",
             tab_overview: "OVERVIEW", tab_brand: "BY BRAND",
-            st_init: "Initializing...", st_load: "Loading data...", st_proc: "Processing...", st_done: "✅ Data Ready", st_err: "❌ Connection Error",
+            st_init: "Initializing...", st_scan: "Scanning data files...", st_load: "Downloading archive...", st_unzip: "Extracting data...", st_proc: "Processing...", st_done: "✅ Data Ready", st_err: "❌ Connection Error", st_nofile: "⚠️ No data files found",
             no_data: "No valid data matches the current filters",
             inactive_staff: "Resigned / Inactive Staff",
             special_perf: "Special Performance",
@@ -382,7 +394,7 @@
         let url = URL.createObjectURL(blob);
         let a = document.createElement('a');
         a.href = url;
-        a.download = `Fundamental_Report_${currentSubTab}.xls`;
+        a.download = `Fundamental_Report_${currentYear || 'All'}_${currentSubTab}.xls`;
         a.click();
     }
 
@@ -468,18 +480,17 @@
         dbMaster = []; dbSales = [];
         statusMap = {}; statusTracker = {};
 
-        let rawMasterData = useCache ? window.rawMasterCache : [];
-        let rawSalesData = useCache ? window.rawSalesCache : [];
+        let rawMasterData = useCache ? (window.rawMasterCache || []) : [];
+        let rawSalesData = useCache ? (window.rawSalesCache || []) : [];
 
         if (!useCache) {
-            if (typeof dbMasterM5 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM5); rawSalesData = rawSalesData.concat(dbSalesM5); }
-            if (typeof dbMasterM6 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM6); rawSalesData = rawSalesData.concat(dbSalesM6); }
-            if (typeof dbMasterM7 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM7); rawSalesData = rawSalesData.concat(dbSalesM7); }
-            if (typeof dbMasterM8 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM8); rawSalesData = rawSalesData.concat(dbSalesM8); }
-            if (typeof dbMasterM9 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM9); rawSalesData = rawSalesData.concat(dbSalesM9); }
-            if (typeof dbMasterM10 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM10); rawSalesData = rawSalesData.concat(dbSalesM10); }
-            if (typeof dbMasterM11 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM11); rawSalesData = rawSalesData.concat(dbSalesM11); }
-            if (typeof dbMasterM12 !== 'undefined') { rawMasterData = rawMasterData.concat(dbMasterM12); rawSalesData = rawSalesData.concat(dbSalesM12); }
+            // Tự động gom dữ liệu từ M1 đến M12
+            for (let m = 1; m <= 12; m++) {
+                let mMaster = window['dbMasterM' + m];
+                let mSales = window['dbSalesM' + m];
+                if (Array.isArray(mMaster)) rawMasterData = rawMasterData.concat(mMaster);
+                if (Array.isArray(mSales)) rawSalesData = rawSalesData.concat(mSales);
+            }
             window.rawMasterCache = rawMasterData;
             window.rawSalesCache = rawSalesData;
         }
@@ -496,7 +507,7 @@
             d.kam = cleanName(d.raw_kam, true, d.area, d.month);
             d.cdm = getCdm(d.kam, d.area, d.month, d.raw_kam); 
             d.kae = cleanName(d.raw_kae, false, d.area, d.month);
-            d.nationwide = "Total Nationwide"; // Gán cột mặc định cho Sub-Tab Total Nationwide
+            d.nationwide = "Total Nationwide";
             dbMaster.push(d);
         });
 
@@ -527,7 +538,6 @@
         TIME_COLS = Array.from(activeMonths).sort((a,b) => getMonthIndex(a) - getMonthIndex(b));
         CATS = Array.from(activeCats).sort();
 
-        // ÉP DẤU ❌ CHO NHỮNG NHÂN SỰ KHÔNG CÓ TRONG THÁNG MỚI NHẤT
         if (TIME_COLS.length > 0) {
             let latestGlobalMonthIdx = getMonthIndex(TIME_COLS[TIME_COLS.length - 1]);
             for (let name in statusTracker) {
@@ -639,9 +649,6 @@
 
     // ======================================================================
     // 5. THUẬT TOÁN TÍNH TỐI ƯU O(N)
-    // - Tính Coverage CHỈ từ dbMaster (bỏ khách vãng lai bên sales)
-    // - Đếm độc lập (Distinct Count) theo từng cấp CDM/KAM/Nationwide
-    // - Đếm TẤT CẢ các dòng Master không phân biệt nhân sự đã nghỉ việc (❌)
     // ======================================================================
     function switchMainTab(tabId, btn) {
         currentMainTab = tabId;
@@ -663,9 +670,6 @@
         let fArea = getVal('flt-area'), fCdm = getVal('flt-cdm'), fKam = getVal('flt-kam'), fCat = getVal('flt-cat');
         let fKae = getKaeValues();
 
-        // [XỬ LÝ ĐỘ PHỦ - COVERAGE]
-        // Quét toàn bộ mảng dbMaster, KHÔNG LỌC BỎ trạng thái nhân viên (chấp nhận cả đang làm và đã nghỉ việc).
-        // Cấu trúc Set() tự động thực hiện Distinct Count theo Cấp Đang Xem (Nationwide, CDM, KAM, KAE).
         dbMaster.forEach(d => {
             if (fArea !== 'ALL' && d.area !== fArea) return;
             if (fCdm !== 'ALL' && d.cdm !== fCdm) return;
@@ -680,7 +684,6 @@
             if (TIME_COLS.includes(d.month)) entityCov[eName].m[d.month].add(d.cusCode);
         });
 
-        // [XỬ LÝ DỮ LIỆU SALES]
         dbSales.forEach(d => {
             if (fArea !== 'ALL' && d.area !== fArea) return;
             if (fCdm !== 'ALL' && d.cdm !== fCdm) return;
@@ -725,7 +728,7 @@
         return { entities, entityCov };
     }
 
-  // ======================================================================
+    // ======================================================================
     // 6. RENDER GIAO DIỆN CÓ GOM NHÓM & XU HƯỚNG TĂNG GIẢM
     // ======================================================================
     function renderActiveTab() {
@@ -753,7 +756,6 @@
             else activeEntities.push(e);
         });
 
-        // Helper tính giá trị số học nguyên thuỷ của 1 tháng để dễ so sánh
         const getRawValuesForMonth = (eName, bData, bName, mStr) => {
             let cov = (entityCov[eName] && entityCov[eName].m[mStr]) ? entityCov[eName].m[mStr].size : 0;
             let mx = bData.m[mStr];
@@ -774,7 +776,7 @@
         };
 
         const getTrendArrow = (curr, prev) => {
-            if (prev === null) return ''; // Tháng đầu không so sánh
+            if (prev === null) return '';
             if (curr > prev) return `<span class="trend trend-up">▲</span>`;
             if (curr < prev) return `<span class="trend trend-down">▼</span>`;
             return `<span class="trend trend-eq">▬</span>`;
@@ -872,40 +874,43 @@
 </script>
 
 <!-- ======================================================================
-     7. INDEXED-DB CACHE V5 & SUPABASE LOADER
+     7. INDEXED-DB CACHE V6, SUPABASE ZIP LOADER & AUTO YEAR DETECTION
      ====================================================================== -->
 <script>
-(async function () {
-    const CACHE_DB = 'RTM_Cache_DB_V5'; 
+(function () {
     const CACHE_STORE = 'datasets';
-    const CACHE_KEY = 'daily_rtm_data';
+    const SUPABASE_URL = 'https://mrqldgycwovpbmzdeuyz.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_itZfZBVw7bxE184tGh7x8A_0_r-QB5p';
+    const BUCKET_NAME = 'data';
+    const HUB_URL = 'https://nguyen842-ai.github.io/Tong-hop-bao-cao/';
+    let supabaseClient = null;
 
     function getDB() {
         return new Promise((resolve, reject) => {
-            let req = indexedDB.open(CACHE_DB, 1);
+            let req = indexedDB.open(CACHE_DB_VERSION, 1);
             req.onupgradeneeded = e => e.target.result.createObjectStore(CACHE_STORE);
             req.onsuccess = e => resolve(e.target.result);
             req.onerror = e => reject(e.target.error);
         });
     }
 
-    async function loadFromCache() {
+    async function loadFromCache(year) {
         try {
             let db = await getDB();
-            return new Promise((resolve, reject) => {
+            return new Promise((resolve) => {
                 let tx = db.transaction(CACHE_STORE, 'readonly');
-                let req = tx.objectStore(CACHE_STORE).get(CACHE_KEY);
+                let req = tx.objectStore(CACHE_STORE).get('daily_rtm_data_' + year);
                 req.onsuccess = () => resolve(req.result);
                 req.onerror = () => resolve(null);
             });
         } catch(e) { return null; }
     }
 
-    async function saveToCache(dataObj) {
+    async function saveToCache(year, dataObj) {
         try {
             let db = await getDB();
             let tx = db.transaction(CACHE_STORE, 'readwrite');
-            tx.objectStore(CACHE_STORE).put(dataObj, CACHE_KEY);
+            tx.objectStore(CACHE_STORE).put(dataObj, 'daily_rtm_data_' + year);
         } catch(e) { console.warn("Không thể lưu cache.", e); }
     }
 
@@ -914,88 +919,190 @@
         alert(`${title}\n${subtitle}`);
     }
 
-    if (!window.supabase) { handleFatalError("LỖI THƯ VIỆN", "Không thể tải thư viện Supabase"); return; }
-
-    const SUPABASE_URL = 'https://mrqldgycwovpbmzdeuyz.supabase.co';
-    const SUPABASE_ANON_KEY = 'sb_publishable_itZfZBVw7bxE184tGh7x8A_0_r-QB5p';
-    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    const BUCKET_NAME = 'data';
-    const HUB_URL = 'https://nguyen842-ai.github.io/Tong-hop-bao-cao/'; 
-
-    try {
-        updateStatus('st_load', '--primary');
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError || !session) { window.location.href = HUB_URL; return; }
-
-        let todayStr = new Date().toDateString();
-        let cachedData = await loadFromCache();
-        var version = '?t=' + new Date().getTime();
-        var localScripts = ['kamMap.js', 'cdmMap.js'];
-
-        if (cachedData && cachedData.date === todayStr) {
-            window.rawMasterCache = cachedData.rawMaster;
-            window.rawSalesCache = cachedData.rawSales;
-
-            let mapLoaded = 0;
+    // Nạp file map cục bộ (kamMap.js, cdmMap.js) 1 lần duy nhất
+    function loadLocalMaps() {
+        return new Promise((resolve) => {
+            const localScripts = ['kamMap.js', 'cdmMap.js'];
+            const version = '?t=' + new Date().getTime();
+            let loaded = 0;
             localScripts.forEach(file => {
                 let script = document.createElement('script');
                 script.src = file + version;
                 script.onload = script.onerror = () => {
-                    mapLoaded++;
+                    loaded++;
                     if (file.includes('cdmMap') && typeof cdmMap === 'undefined') window.cdmMap = {};
                     if (file.includes('kamMap') && typeof kamMap === 'undefined') window.kamMap = {};
-                    if (mapLoaded === localScripts.length) init(true);
+                    if (loaded === localScripts.length) resolve();
                 };
                 document.body.appendChild(script);
             });
+        });
+    }
+
+    // Xóa sạch dữ liệu tháng cũ trước khi nạp năm mới
+    function clearGlobalMonthData() {
+        for (let m = 1; m <= 12; m++) {
+            delete window['dbMasterM' + m];
+            delete window['dbSalesM' + m];
+        }
+    }
+
+    // Hàm tải & giải nén dữ liệu theo năm được chọn
+    async function loadYearData(year) {
+        if (!year || !yearFileMap[year]) {
+            updateStatus('st_nofile', '--warning-border');
             return;
         }
 
-        updateStatus('st_proc', '--primary');
-        var secureDataFiles = ['dataM5.js', 'dataM6.js', 'dataM7.js', 'dataM8.js', 'dataM9.js', 'dataM10.js', 'dataM11.js', 'dataM12.js'];
-        const { data: signedUrlsData, error } = await supabase.storage.from(BUCKET_NAME).createSignedUrls(secureDataFiles, 60);
-        if (error || !signedUrlsData) throw error;
+        currentYear = year;
+        const fileName = yearFileMap[year];
+        const todayStr = new Date().toDateString();
 
-        var scriptsToLoad = [];
-        localScripts.forEach(file => scriptsToLoad.push({ url: file + version, type: 'local' }));
-        signedUrlsData.forEach(item => {
-            if (!item.error && item.signedUrl) {
-                scriptsToLoad.push({ url: item.signedUrl, type: 'secure' });
-            } else {
-                console.warn("Bỏ qua file không tìm thấy trên server: ", item.path);
+        // 1. Kiểm tra cache IndexedDB của năm đang chọn
+        let cachedData = await loadFromCache(year);
+        if (cachedData && cachedData.date === todayStr) {
+            window.rawMasterCache = cachedData.rawMaster;
+            window.rawSalesCache = cachedData.rawSales;
+            init(true);
+            return;
+        }
+
+        // 2. Nếu là file .rar -> cảnh báo chuyển sang .zip để trình duyệt giải nén
+        if (fileName.toLowerCase().endsWith('.rar')) {
+            handleFatalError(
+                "ĐỊNH DẠNG CHƯA HỖ TRỢ",
+                `File "${fileName}" đang ở định dạng .rar. Vui lòng nén lại thành .zip để trình duyệt có thể giải nén trực tiếp.`
+            );
+            return;
+        }
+
+        try {
+            updateStatus('st_load', '--primary');
+            document.getElementById('table-wrapper-main').style.opacity = '0.4';
+
+            // Tạo Signed URL cho file zip
+            const { data: signedData, error } = await supabaseClient.storage
+                .from(BUCKET_NAME)
+                .createSignedUrl(fileName, 120);
+
+            if (error || !signedData?.signedUrl) throw error || new Error("Không tạo được link tải file nén.");
+
+            // Tải file zip về dạng ArrayBuffer
+            const response = await fetch(signedData.signedUrl);
+            if (!response.ok) throw new Error(`HTTP ${response.status} khi tải ${fileName}`);
+            const arrayBuffer = await response.arrayBuffer();
+
+            // Giải nén bằng JSZip trên máy người dùng
+            updateStatus('st_unzip', '--primary');
+            const zip = await JSZip.loadAsync(arrayBuffer);
+
+            clearGlobalMonthData();
+
+            const fileNames = Object.keys(zip.files).filter(name => !zip.files[name].dir && /\.(js|json)$/i.test(name));
+            
+            for (const innerFile of fileNames) {
+                const content = await zip.files[innerFile].async('string');
+                if (innerFile.toLowerCase().endsWith('.js')) {
+                    // Thực thi file JS (khai báo dbMasterM5, dbSalesM5...) trên global scope
+                    (0, eval)(content);
+                } else if (innerFile.toLowerCase().endsWith('.json')) {
+                    // Hỗ trợ thêm trường hợp file bên trong là JSON thuần
+                    try {
+                        const parsed = JSON.parse(content);
+                        const mMatch = innerFile.match(/M(\d{1,2})/i);
+                        if (mMatch) {
+                            const mNum = mMatch[1];
+                            if (parsed.master) window['dbMasterM' + mNum] = parsed.master;
+                            if (parsed.sales) window['dbSalesM' + mNum] = parsed.sales;
+                        }
+                    } catch (e) {
+                        console.warn("Bỏ qua file JSON lỗi:", innerFile, e);
+                    }
+                }
             }
-        });
 
-        var loadedScripts = 0, hasError = false;
-        scriptsToLoad.forEach(function(item) {
-            var script = document.createElement('script');
-            script.src = item.url;
-            
-            script.onload = function() {
-                if (hasError) return;
-                loadedScripts++;
-                if (item.url.includes('cdmMap')) window.cdmMap = {};
-                if (item.url.includes('kamMap')) window.kamMap = {};
-                if (loadedScripts === scriptsToLoad.length) {
-                    init(false); 
-                    saveToCache({ rawMaster: window.rawMasterCache, rawSales: window.rawSalesCache, date: todayStr });
+            // Khởi tạo dữ liệu & lưu cache cho năm hiện tại
+            init(false);
+            saveToCache(year, {
+                rawMaster: window.rawMasterCache,
+                rawSales: window.rawSalesCache,
+                date: todayStr
+            });
+
+        } catch (err) {
+            console.error(err);
+            handleFatalError("LỖI TẢI DỮ LIỆU", `Không thể tải hoặc giải nén file ${fileName}.`);
+        }
+    }
+
+    // Gắn hàm xử lý đổi năm ra global để HTML onchange gọi được
+    window.onYearChange = function (selectedYear) {
+        if (!selectedYear) return;
+        loadYearData(selectedYear);
+    };
+
+    // Khởi chạy ban đầu
+    async function bootstrap() {
+        if (!window.supabase) { handleFatalError("LỖI THƯ VIỆN", "Không thể tải thư viện Supabase"); return; }
+        if (!window.JSZip) { handleFatalError("LỖI THƯ VIỆN", "Không thể tải thư viện JSZip"); return; }
+
+        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        try {
+            updateStatus('st_scan', '--primary');
+            const { data: { session }, error: sessionError } = await supabaseClient.auth.getSession();
+            if (sessionError || !session) { window.location.href = HUB_URL; return; }
+
+            // Nạp kamMap.js & cdmMap.js song song với quét danh sách file trên Supabase
+            const [_, listResult] = await Promise.all([
+                loadLocalMaps(),
+                supabaseClient.storage.from(BUCKET_NAME).list('', { limit: 100 })
+            ]);
+
+            if (listResult.error) throw listResult.error;
+
+            // Quét các file .zip / .rar có 4 chữ số cuối trước phần mở rộng (VD: data2026.zip)
+            const files = listResult.data || [];
+            yearFileMap = {};
+            const yearRegex = /(\d{4})\.(zip|rar)$/i;
+
+            files.forEach(f => {
+                if (!f.name) return;
+                const match = f.name.match(yearRegex);
+                if (match) {
+                    const yearStr = match[1];
+                    const ext = match[2].toLowerCase();
+                    // Ưu tiên file .zip nếu cùng 1 năm có cả .zip và .rar
+                    if (!yearFileMap[yearStr] || ext === 'zip') {
+                        yearFileMap[yearStr] = f.name;
+                    }
                 }
-            };
+            });
+
+            // Sắp xếp các năm giảm dần (mới nhất lên đầu)
+            const availableYears = Object.keys(yearFileMap).sort((a, b) => Number(b) - Number(a));
+            const yearSelect = document.getElementById('flt-year');
+
+            if (availableYears.length === 0) {
+                yearSelect.innerHTML = `<option value="">--</option>`;
+                updateStatus('st_nofile', '--warning-border');
+                document.getElementById('table-wrapper-main').innerHTML =
+                    `<div class="table-container" style="padding:40px; text-align:center; color:var(--text-sub); border:none; box-shadow:none; font-size:1.1em;">${dict[currentLang]['st_nofile']}</div>`;
+                return;
+            }
+
+            yearSelect.innerHTML = availableYears.map(y => `<option value="${y}">${y}</option>`).join('');
             
-            script.onerror = function() {
-                console.warn("Bỏ qua file tải lỗi: ", item.url);
-                if (item.url.includes('cdmMap')) window.cdmMap = {}; 
-                if (item.url.includes('kamMap')) window.kamMap = {};
-                
-                loadedScripts++;
-                if (loadedScripts === scriptsToLoad.length && !hasError) {
-                    init(false);
-                    saveToCache({ rawMaster: window.rawMasterCache, rawSales: window.rawSalesCache, date: todayStr });
-                }
-            };
-            document.body.appendChild(script);
-        });
-    } catch (err) { handleFatalError("LỖI BẢO MẬT", "Không có quyền truy cập dữ liệu."); }
+            // Tự động tải dữ liệu năm mới nhất
+            await loadYearData(availableYears[0]);
+
+        } catch (err) {
+            console.error(err);
+            handleFatalError("LỖI BẢO MẬT", "Không có quyền truy cập dữ liệu hoặc không thể đọc danh sách file.");
+        }
+    }
+
+    bootstrap();
 })();
 </script>
 </body>
