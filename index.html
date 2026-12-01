@@ -268,7 +268,7 @@
     // ======================================================================
     // 0. BIẾN TOÀN CỤC & TÍNH NGÀY THÁNG
     // ======================================================================
-    const CACHE_DB_VERSION = 'RTM_Cache_DB_V6';
+    const CACHE_DB_VERSION = 'RTM_Cache_DB_V7';
     let dbMaster = [], dbSales = [];
     let currentYear = "";
     let yearFileMap = {}; // Lưu mapping { "2026": "data2026.zip", ... }
@@ -874,7 +874,7 @@
 </script>
 
 <!-- ======================================================================
-     7. INDEXED-DB CACHE V6, SUPABASE ZIP LOADER & AUTO YEAR DETECTION
+     7. INDEXED-DB CACHE V7, SUPABASE ZIP LOADER & AUTO YEAR DETECTION
      ====================================================================== -->
 <script>
 (function () {
@@ -919,7 +919,6 @@
         alert(`${title}\n${subtitle}`);
     }
 
-    // Nạp file map cục bộ (kamMap.js, cdmMap.js) 1 lần duy nhất
     function loadLocalMaps() {
         return new Promise((resolve) => {
             const localScripts = ['kamMap.js', 'cdmMap.js'];
@@ -939,15 +938,6 @@
         });
     }
 
-    // Xóa sạch dữ liệu tháng cũ trước khi nạp năm mới
-    function clearGlobalMonthData() {
-        for (let m = 1; m <= 12; m++) {
-            delete window['dbMasterM' + m];
-            delete window['dbSalesM' + m];
-        }
-    }
-
-    // Hàm tải & giải nén dữ liệu theo năm được chọn
     async function loadYearData(year) {
         if (!year || !yearFileMap[year]) {
             updateStatus('st_nofile', '--warning-border');
@@ -958,16 +948,18 @@
         const fileName = yearFileMap[year];
         const todayStr = new Date().toDateString();
 
-        // 1. Kiểm tra cache IndexedDB của năm đang chọn
+        // 1. Chỉ dùng cache nếu có dữ liệu thực tế
         let cachedData = await loadFromCache(year);
-        if (cachedData && cachedData.date === todayStr) {
+        if (cachedData && cachedData.date === todayStr &&
+            ((cachedData.rawMaster && cachedData.rawMaster.length > 0) ||
+             (cachedData.rawSales && cachedData.rawSales.length > 0))) {
             window.rawMasterCache = cachedData.rawMaster;
             window.rawSalesCache = cachedData.rawSales;
             init(true);
             return;
         }
 
-        // 2. Nếu là file .rar -> cảnh báo chuyển sang .zip để trình duyệt giải nén
+        // 2. Cảnh báo nếu là file .rar
         if (fileName.toLowerCase().endsWith('.rar')) {
             handleFatalError(
                 "ĐỊNH DẠNG CHƯA HỖ TRỢ",
@@ -980,40 +972,60 @@
             updateStatus('st_load', '--primary');
             document.getElementById('table-wrapper-main').style.opacity = '0.4';
 
-            // Tạo Signed URL cho file zip
             const { data: signedData, error } = await supabaseClient.storage
                 .from(BUCKET_NAME)
                 .createSignedUrl(fileName, 120);
 
             if (error || !signedData?.signedUrl) throw error || new Error("Không tạo được link tải file nén.");
 
-            // Tải file zip về dạng ArrayBuffer
             const response = await fetch(signedData.signedUrl);
             if (!response.ok) throw new Error(`HTTP ${response.status} khi tải ${fileName}`);
             const arrayBuffer = await response.arrayBuffer();
 
-            // Giải nén bằng JSZip trên máy người dùng
             updateStatus('st_unzip', '--primary');
             const zip = await JSZip.loadAsync(arrayBuffer);
 
-            clearGlobalMonthData();
+            const fileNames = Object.keys(zip.files)
+                .filter(name => !zip.files[name].dir && /\.(js|json)$/i.test(name))
+                .sort((a, b) => {
+                    const ma = parseInt((a.match(/M(\d{1,2})/i) || [0, 0])[1], 10);
+                    const mb = parseInt((b.match(/M(\d{1,2})/i) || [0, 0])[1], 10);
+                    return ma - mb;
+                });
 
-            const fileNames = Object.keys(zip.files).filter(name => !zip.files[name].dir && /\.(js|json)$/i.test(name));
-            
+            let yearRawMaster = [];
+            let yearRawSales = [];
+
             for (const innerFile of fileNames) {
                 const content = await zip.files[innerFile].async('string');
+
                 if (innerFile.toLowerCase().endsWith('.js')) {
-                    // Thực thi file JS (khai báo dbMasterM5, dbSalesM5...) trên global scope
-                    (0, eval)(content);
+                    // Đổi const/let/var dbMasterM... / dbSalesM... sang ghi vào __store cục bộ
+                    // Tránh lỗi const không gắn vào window & tránh lỗi trùng biến khi đổi năm
+                    const patchedContent = content.replace(
+                        /(?:^|[\r\n;])\s*(?:const|let|var)\s+(db(?:Master|Sales)M\d{1,2})\s*=/g,
+                        '\n__store.$1 ='
+                    );
+                    const __store = {};
+                    new Function('__store', patchedContent)(__store);
+
+                    for (const key in __store) {
+                        const arr = __store[key];
+                        if (!Array.isArray(arr)) continue;
+                        if (key.startsWith('dbMaster')) {
+                            for (let i = 0; i < arr.length; i++) yearRawMaster.push(arr[i]);
+                        } else if (key.startsWith('dbSales')) {
+                            for (let i = 0; i < arr.length; i++) yearRawSales.push(arr[i]);
+                        }
+                    }
                 } else if (innerFile.toLowerCase().endsWith('.json')) {
-                    // Hỗ trợ thêm trường hợp file bên trong là JSON thuần
                     try {
                         const parsed = JSON.parse(content);
-                        const mMatch = innerFile.match(/M(\d{1,2})/i);
-                        if (mMatch) {
-                            const mNum = mMatch[1];
-                            if (parsed.master) window['dbMasterM' + mNum] = parsed.master;
-                            if (parsed.sales) window['dbSalesM' + mNum] = parsed.sales;
+                        if (Array.isArray(parsed.master)) {
+                            for (let i = 0; i < parsed.master.length; i++) yearRawMaster.push(parsed.master[i]);
+                        }
+                        if (Array.isArray(parsed.sales)) {
+                            for (let i = 0; i < parsed.sales.length; i++) yearRawSales.push(parsed.sales[i]);
                         }
                     } catch (e) {
                         console.warn("Bỏ qua file JSON lỗi:", innerFile, e);
@@ -1021,13 +1033,19 @@
                 }
             }
 
-            // Khởi tạo dữ liệu & lưu cache cho năm hiện tại
-            init(false);
-            saveToCache(year, {
-                rawMaster: window.rawMasterCache,
-                rawSales: window.rawSalesCache,
-                date: todayStr
-            });
+            window.rawMasterCache = yearRawMaster;
+            window.rawSalesCache = yearRawSales;
+
+            init(true);
+
+            // Chỉ lưu cache khi có dữ liệu
+            if (yearRawMaster.length > 0 || yearRawSales.length > 0) {
+                saveToCache(year, {
+                    rawMaster: yearRawMaster,
+                    rawSales: yearRawSales,
+                    date: todayStr
+                });
+            }
 
         } catch (err) {
             console.error(err);
@@ -1035,13 +1053,11 @@
         }
     }
 
-    // Gắn hàm xử lý đổi năm ra global để HTML onchange gọi được
     window.onYearChange = function (selectedYear) {
         if (!selectedYear) return;
         loadYearData(selectedYear);
     };
 
-    // Khởi chạy ban đầu
     async function bootstrap() {
         if (!window.supabase) { handleFatalError("LỖI THƯ VIỆN", "Không thể tải thư viện Supabase"); return; }
         if (!window.JSZip) { handleFatalError("LỖI THƯ VIỆN", "Không thể tải thư viện JSZip"); return; }
@@ -1053,7 +1069,6 @@
             const { data: { session }, error: sessionError } = await supabaseClient.auth.getSession();
             if (sessionError || !session) { window.location.href = HUB_URL; return; }
 
-            // Nạp kamMap.js & cdmMap.js song song với quét danh sách file trên Supabase
             const [_, listResult] = await Promise.all([
                 loadLocalMaps(),
                 supabaseClient.storage.from(BUCKET_NAME).list('', { limit: 100 })
@@ -1061,7 +1076,6 @@
 
             if (listResult.error) throw listResult.error;
 
-            // Quét các file .zip / .rar có 4 chữ số cuối trước phần mở rộng (VD: data2026.zip)
             const files = listResult.data || [];
             yearFileMap = {};
             const yearRegex = /(\d{4})\.(zip|rar)$/i;
@@ -1072,14 +1086,12 @@
                 if (match) {
                     const yearStr = match[1];
                     const ext = match[2].toLowerCase();
-                    // Ưu tiên file .zip nếu cùng 1 năm có cả .zip và .rar
                     if (!yearFileMap[yearStr] || ext === 'zip') {
                         yearFileMap[yearStr] = f.name;
                     }
                 }
             });
 
-            // Sắp xếp các năm giảm dần (mới nhất lên đầu)
             const availableYears = Object.keys(yearFileMap).sort((a, b) => Number(b) - Number(a));
             const yearSelect = document.getElementById('flt-year');
 
@@ -1092,8 +1104,6 @@
             }
 
             yearSelect.innerHTML = availableYears.map(y => `<option value="${y}">${y}</option>`).join('');
-            
-            // Tự động tải dữ liệu năm mới nhất
             await loadYearData(availableYears[0]);
 
         } catch (err) {
