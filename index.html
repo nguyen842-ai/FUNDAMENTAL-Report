@@ -548,7 +548,43 @@
                 }
             }
         }
+        // --- QUÉT MẢNG SALES MỚI NHẤT ĐỂ PHÂN LOẠI KAE ---
+        let latestSalesMonthIdx = 0;
+        dbSales.forEach(d => {
+            let mIdx = getMonthIndex(d.month);
+            if (mIdx > latestSalesMonthIdx) latestSalesMonthIdx = mIdx;
+        });
 
+        if (latestSalesMonthIdx > 0) {
+            // 1. Lấy toàn bộ danh sách KAE có trong dữ liệu
+            let allKaes = new Set();
+            dbMaster.forEach(d => { if (d.kae) allKaes.add(d.kae); });
+            dbSales.forEach(d => { if (d.kae) allKaes.add(d.kae); });
+
+            // 2. Quét mảng sales ở tháng mới nhất
+            let latestSalesKaeStatus = {};
+            dbSales.forEach(d => {
+                if (getMonthIndex(d.month) === latestSalesMonthIdx && d.kae) {
+                    let hasX = /[❌✖️✕✗✘]/.test(String(d.raw_kae || ""));
+                    if (!latestSalesKaeStatus[d.kae]) {
+                        latestSalesKaeStatus[d.kae] = hasX ? '❌' : 'ACTIVE';
+                    } else if (hasX) {
+                        latestSalesKaeStatus[d.kae] = '❌';
+                    }
+                }
+            });
+
+            // 3. Gán trạng thái vào statusMap
+            allKaes.forEach(kaeName => {
+                if (!latestSalesKaeStatus[kaeName] || latestSalesKaeStatus[kaeName] === '❌') {
+                    // Không thấy tên trong sales mới nhất HOẶC có tên kèm dấu x => gắn ❌ (vào accordion thôi việc)
+                    statusMap[kaeName] = '❌';
+                } else {
+                    // Còn lại là nhân viên còn làm việc
+                    if (statusMap[kaeName] === '❌') delete statusMap[kaeName];
+                }
+            });
+        }
         initFilters();
         executeWithLoading(renderActiveTab);
     }
