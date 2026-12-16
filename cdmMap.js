@@ -39,5 +39,6 @@ const cdmMap = {
 "4. NORTH EAST|NGUYỄN ĐÌNH THÁI": "Vacant CDM NE",
 "3. SOUTH MEKONG|TRẦN THANH NHÃ": "TRẦN THANH NHÃ",
 "4. EASTERN|VÕ THỊ THANH TRÀ": "LÊ TRẦN KIM KHÁNH",
+"1. HA NOI|VACANT KAM HN": "PHẠM QUỐC TOẢN",
 
 };
