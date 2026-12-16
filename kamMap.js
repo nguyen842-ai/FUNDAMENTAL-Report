@@ -21,5 +21,6 @@ const kamMap = {
 "2. NORTH COAST|NGUYỄN THANH QUỲNH": "CDM TOẢN",
 "1. HCMC|NGUYỄN MINH TÂM": "ĐINH DUY KHÔI",
 "5. HLEC|VŨ NGỌC HẢI": "HỒ VĂN TIẾN",
+"1. HA NOI|VŨ DUY HÙNG": "VACANT KAM HN",
 
 };
